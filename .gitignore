@@ -1,0 +1,4 @@
+# Only the web page is published. Code.gs (contains the passcode) stays private.
+*
+!index.html
+!.gitignore
