@@ -318,16 +318,55 @@ function friendlyError(err) {
   };
   return map[err.code] || 'Something went wrong. Please try again in a moment.';
 }
-async function resizeImage(file, max = 1280) {
+// Shrinks a photo on the phone before upload. Some phones hand back a blank
+// canvas, so we check the result and fall back to the original file.
+function fileToBase64(file) {
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(String(r.result).split(',')[1]);
+    r.onerror = rej;
+    r.readAsDataURL(file);
+  });
+}
+async function loadImage(file) {
+  if (window.createImageBitmap) {
+    try { const b = await createImageBitmap(file); if (b.width && b.height) return { src: b, w: b.width, h: b.height }; } catch {}
+  }
   const url = URL.createObjectURL(file);
   try {
-    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
-    const s = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+    const img = new Image();
+    img.src = url;
+    if (img.decode) await img.decode(); else await new Promise((res, rej) => { img.onload = res; img.onerror = rej; });
+    return { src: img, w: img.naturalWidth, h: img.naturalHeight, url };
+  } catch (e) { URL.revokeObjectURL(url); throw e; }
+}
+function looksBlank(canvas) {
+  // Downscale to 16x16 and see whether every pixel is (nearly) the same color.
+  const t = document.createElement('canvas'); t.width = t.height = 16;
+  const ctx = t.getContext('2d'); ctx.drawImage(canvas, 0, 0, 16, 16);
+  const d = ctx.getImageData(0, 0, 16, 16).data;
+  let min = 255, max = 0;
+  for (let i = 0; i < d.length; i += 4) { const v = (d[i] + d[i + 1] + d[i + 2]) / 3; if (v < min) min = v; if (v > max) max = v; }
+  return max - min < 4;
+}
+async function resizeImage(file, max = 1280) {
+  let loaded;
+  try {
+    loaded = await loadImage(file);
+    const s = Math.min(1, max / Math.max(loaded.w, loaded.h));
     const c = document.createElement('canvas');
-    c.width = Math.round(img.naturalWidth * s); c.height = Math.round(img.naturalHeight * s);
-    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-    return c.toDataURL('image/jpeg', 0.82).split(',')[1];
-  } finally { URL.revokeObjectURL(url); }
+    c.width = Math.max(1, Math.round(loaded.w * s)); c.height = Math.max(1, Math.round(loaded.h * s));
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, c.width, c.height); // transparent areas → white, not black
+    ctx.drawImage(loaded.src, 0, 0, c.width, c.height);
+    if (!looksBlank(c)) return c.toDataURL('image/jpeg', 0.85).split(',')[1];
+  } catch {} finally {
+    if (loaded && loaded.url) URL.revokeObjectURL(loaded.url);
+    if (loaded && loaded.src && loaded.src.close) loaded.src.close();
+  }
+  // Fallback: send the original file if it's a common type and not too big.
+  if (/^image\/(jpeg|png|webp|gif)$/.test(file.type) && file.size <= 5.5 * 1024 * 1024) return fileToBase64(file);
+  throw new Error('photo_unreadable');
 }
 function isLink(s) { return /^https:\/\/\S+$/.test(String(s).trim()); }
 
